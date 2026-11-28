@@ -76,6 +76,21 @@ class World:
                 p.pop = n.pop * x / tw; p.income = inc * x / tw; p.manpmax = p.manp = max(.5, p.pop * 3)
 
     def _adjacency(s):
+        ed = {}  # shared border segments between provinces (used to draw national borders)
+        for p in s.provs:
+            p.shared = []
+            for r in s.flat[p.id]:
+                n = len(r) // 2
+                for i in range(n):
+                    j = (i + 1) % n
+                    a, b = (r[2 * i], r[2 * i + 1]), (r[2 * j], r[2 * j + 1])
+                    if a == b: continue
+                    k = (a, b) if a < b else (b, a)
+                    o = ed.setdefault(k, p.id)
+                    if o != p.id:
+                        seg = (a[0] * G, a[1] * G, b[0] * G, b[1] * G)
+                        p.shared.append((seg, o)); s.provs[o].shared.append((seg, p.id))
+        del ed
         vt, cells = {}, {}
         for p in s.provs:
             for r in s.flat[p.id]:
