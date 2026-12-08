@@ -2,7 +2,7 @@
 import colorsys, math, random
 from collections import deque
 from types import SimpleNamespace as NS
-from data import G
+from mapdata import G
 
 RNG = random.Random()
 LODS = (1, 3, 8)  # level-of-detail grid factors (0.05, 0.15, 0.4 degrees)
@@ -33,8 +33,11 @@ def in_ring(x, y, ring):
 
 
 class World:
+    COST = {"market": 30, "barracks": 25, "fort": 40}
+
     def __init__(s, d):
         s.log, s.turn, s.player, s.dirty, s.aid, s.armies, s.over = [], 0, None, True, 0, [], None
+        s.alert, s.ver, s.diff = False, 0, 1  # alert pauses auto-play, ver = map version, diff = difficulty 0/1/2
         cids = sorted({p["c"] for p in d["provinces"]})
         s.nations, idx = [], {}
         for i, c in enumerate(cids):
@@ -54,7 +57,8 @@ class World:
             s.provs.append(NS(id=j, name=pd["n"], lods=lods, boxes=boxes,
                               bbox=(min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes)),
                               cen=((b[0] + b[2]) / 2, (b[1] + b[3]) / 2), area=max(sum(shoelace(r) for r in rings), 1e-4),
-                              owner=idx[pd["c"]], ctrl=idx[pd["c"]], land=set(), sea=set(), adj=set(), pop=0, income=0, manp=0, manpmax=0))
+                              owner=idx[pd["c"]], ctrl=idx[pd["c"]], land=set(), sea=set(), adj=set(), pop=0, income=0, manp=0, manpmax=0,
+                              bld={"market": 0, "barracks": 0, "fort": 0}, bi=0, bm=0))
             s.flat.append(pd["r"])
         s._economy(); s._adjacency(); s._grid(); s.rebuild(); s.compute_labels()
         for n in s.nations:
@@ -73,7 +77,7 @@ class World:
             n = s.nations[o]; w = [p.area ** .6 for p in ps]; tw = sum(w)
             inc = 1 + math.sqrt(n.gdp) / 50
             for p, x in zip(ps, w):
-                p.pop = n.pop * x / tw; p.income = inc * x / tw; p.manpmax = p.manp = max(.5, p.pop * 3)
+                p.pop = n.pop * x / tw; p.income = inc * x / tw; p.manpmax = p.manp = max(.5, p.pop * 3); p.bi, p.bm = p.income, p.manpmax
 
     def _adjacency(s):
         ed = {}  # shared border segments between provinces (used to draw national borders)
@@ -139,8 +143,11 @@ class World:
 
     # ---------- bookkeeping ----------
     def say(s, t): s.log = (s.log + [t])[-7:]
+
     def note(s, t, *ids):
-        if s.player in ids: s.say(t)
+        if s.player in ids:
+            s.say(t)
+            if "declared war" in t or t.startswith("Battle"): s.alert = True
 
     def rebuild(s):
         s.by_owner = {n.id: [] for n in s.nations}
@@ -149,7 +156,7 @@ class World:
             s.by_owner[p.owner].append(p)
             if p.ctrl == p.owner: s.inc[p.owner] += p.income
             else: s.inc[p.ctrl] += .5 * p.income
-        s.dirty = True
+        s.dirty = True; s.ver += 1
 
     def recount(s):
         s.tr = {}
@@ -269,7 +276,7 @@ class World:
         if n == s.player: s.over = "DEFEAT - your nation has fallen."
         elif s.player is not None and sum(x.alive for x in s.nations) == 1: s.over = "VICTORY - you rule the world!"
 
-    # ---------- military ----------
+    # ---------- military and economy ----------
     def recruit(s, n, loc, k):
         p, N = s.provs[loc], s.nations[n]
         if p.owner != n or p.ctrl != n: return s.note("You can only recruit in provinces you control.", n)
@@ -280,12 +287,31 @@ class World:
         N.gold -= 2 * k; p.manp -= k
         s.new_army(n, loc, k); s.merge()
 
-    def order(s, n, src, dst):
+    def build(s, n, pid, kind):
+        p, N = s.provs[pid], s.nations[n]
+        if p.owner != n or p.ctrl != n: return s.note("You can only build in provinces you control.", n)
+        lv = p.bld[kind]
+        if lv >= 3: return s.note(f"{kind.title()} is already at the maximum level.", n)
+        cost = s.COST[kind] * (lv + 1)
+        if N.gold < cost: return s.note(f"Not enough gold ({cost} needed).", n)
+        N.gold -= cost; p.bld[kind] = lv + 1
+        s.apply_buildings(p); s.rebuild(); s.note(f"Built {kind} level {lv + 1} in {p.name}.", n)
+
+    def apply_buildings(s, p):
+        p.income = p.bi * (1 + .4 * p.bld["market"])
+        old = p.manpmax; p.manpmax = p.bm * (1 + .5 * p.bld["barracks"]); p.manp = min(p.manpmax, p.manp + max(0, p.manpmax - old))
+
+    def order(s, n, src, dst, frac=1.0):
         mine = [a for a in s.armies if a.owner == n and a.loc == src]
         if not mine: return s.note("No armies in that province.", n)
         path = s.route(n, src, dst)
         if not path: return s.note("No route (declare war first?).", n)
-        for a in mine: a.path = list(path)
+        for a in mine:
+            if frac < 1:  # split: send only part of the army
+                if a.size < 2: continue
+                take = a.size * frac; a.size -= take
+                s.new_army(n, src, take).path = list(path)
+            else: a.path = list(path)
 
     def merge(s):
         d, out = {}, []
@@ -309,7 +335,7 @@ class World:
             if not s.accessible(a.owner, q): a.path = []; continue
             deff = [d for d in s.armies if d.loc == q and not d.dead and d.owner in N.wars]
             if deff:
-                D = sum(d.size * (1.2 if d.owner == s.provs[q].owner else 1) for d in deff) * RNG.uniform(.9, 1.1)
+                D = sum(d.size * (1.2 + .15 * s.provs[q].bld["fort"] if d.owner == s.provs[q].owner else 1) for d in deff) * RNG.uniform(.9, 1.1)
                 A = a.size * RNG.uniform(.9, 1.1)
                 if A > D:
                     a.size = max(1, a.size * (1 - .7 * D / A))
@@ -330,7 +356,7 @@ class World:
         s.recount(); ai_turn(s); s.advance(); s.recount()
         for n in s.nations:
             if not n.alive: continue
-            n.gold += s.inc[n.id] - s.upkeep(n.id)
+            n.gold += s.inc[n.id] * ((0.8, 1, 1.25)[s.diff] if n.id != s.player else 1) - s.upkeep(n.id)
             if n.gold < 0:
                 n.gold = 0
                 for a in s.armies:
@@ -346,13 +372,15 @@ class World:
 
     # ---------- save / load ----------
     def to_dict(s):
-        return {"turn": s.turn, "player": s.player, "aid": s.aid, "owner": [p.owner for p in s.provs],
-                "ctrl": [p.ctrl for p in s.provs], "manp": [round(p.manp, 2) for p in s.provs],
+        return {"turn": s.turn, "player": s.player, "aid": s.aid, "diff": s.diff,
+                "bld": [[p.bld["market"], p.bld["barracks"], p.bld["fort"]] for p in s.provs],
+                "owner": [p.owner for p in s.provs], "ctrl": [p.ctrl for p in s.provs], "manp": [round(p.manp, 2) for p in s.provs],
                 "nations": [{"gold": n.gold, "wars": {str(k): v for k, v in n.wars.items()}, "allies": sorted(n.allies), "alive": n.alive} for n in s.nations],
                 "armies": [[a.id, a.owner, a.loc, a.size, a.path] for a in s.armies]}
 
     def from_dict(s, d):
-        s.turn, s.player, s.aid, s.over = d["turn"], d["player"], d["aid"], None
+        s.turn, s.player, s.aid, s.over, s.diff = d["turn"], d["player"], d["aid"], None, d.get("diff", 1)
+        for p, b in zip(s.provs, d.get("bld", [])): p.bld = {"market": b[0], "barracks": b[1], "fort": b[2]}; s.apply_buildings(p)
         for p, o, c, m in zip(s.provs, d["owner"], d["ctrl"], d["manp"]): p.owner, p.ctrl, p.manp = o, c, m
         for n, x in zip(s.nations, d["nations"]):
             n.gold, n.alive, n.allies = x["gold"], x["alive"], set(x["allies"]); n.wars = {int(k): v for k, v in x["wars"].items()}
