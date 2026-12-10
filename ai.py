@@ -1,4 +1,4 @@
-"""Computer-controlled nations: recruiting, diplomacy and army orders."""
+"""Computer-controlled nations: development, recruiting, diplomacy and army orders."""
 import random
 
 RNG = random.Random()
@@ -13,6 +13,10 @@ def ai_turn(w):
         if not n.alive or n.id == w.player: continue
         own = w.by_owner.get(n.id) or []
         if not own: continue
+        # invest in development
+        if n.gold > 90 and RNG.random() < .25:
+            ctl = [p for p in own if p.ctrl == n.id]
+            if ctl: w.build(n.id, RNG.choice(ctl).id, RNG.choice(("market", "market", "barracks", "fort")))
         # recruit, preferably on the front line
         if n.gold > 8:
             front = [p for p in own if p.ctrl == n.id and any(w.hostile(n.id, q) for q in p.adj)] or [p for p in own if p.ctrl == n.id]
@@ -20,7 +24,7 @@ def ai_turn(w):
                 p = RNG.choice(front); k = min(int(n.gold * .6 / 2), int(p.manp))
                 if k >= 1: w.recruit(n.id, p.id, k)
         # diplomacy
-        if not n.wars and w.turn >= 3 and RNG.random() < .006:
+        if not n.wars and w.turn >= 3 and RNG.random() < .006 * (0.4, 1, 1.8)[w.diff]:
             tg = [t for t in neighbours(w, n, own) if w.nations[t].alive and t not in n.allies and w.power(t) < .7 * w.power(n.id)]
             if tg: w.declare(n.id, RNG.choice(tg))
         elif len(n.allies) < 3 and RNG.random() < .01:
