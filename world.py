@@ -2,7 +2,7 @@
 import colorsys, math, random
 from collections import deque
 from types import SimpleNamespace as NS
-from mapdata import G
+from data import G
 
 RNG = random.Random()
 LODS = (1, 3, 8)  # level-of-detail grid factors (0.05, 0.15, 0.4 degrees)
