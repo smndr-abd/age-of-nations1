@@ -4,6 +4,8 @@ A turn-based world conquest strategy game in the style of *Age of History*, play
 map of the world with about 4,400 real provinces (Bavaria, Texas, Gyeonggi, ...). It runs
 locally on your computer with Python and pygame.
 
+# Created by Samandar Abdujabbar
+
 ## 1. Install and run
 
 You need Python 3.9 or newer and pygame.
